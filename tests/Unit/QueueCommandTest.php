@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Switon\Queue\Tests\Unit;
 
 use PHPUnit\Framework\Attributes\DataProvider;
+use Redis;
+use RuntimeException;
 use Switon\Core\ConsoleInterface;
 use Switon\Core\Json;
 use Switon\Core\RandomInterface;
@@ -12,10 +14,8 @@ use Switon\Queue\Command\QueueCommand;
 use Switon\Queue\JobDiscoveryInterface;
 use Switon\Queue\QueueEnvelope;
 use Switon\Queue\QueueInterface;
-use Switon\Redis\ClientInterface;
 use Switon\Queue\Tests\TestCase;
-use Redis;
-use RuntimeException;
+use Switon\Redis\ClientInterface;
 use Throwable;
 
 class QueueCommandTest extends TestCase
@@ -24,7 +24,7 @@ class QueueCommandTest extends TestCase
     {
         $console = $this->createMock(ConsoleInterface::class);
         $queue = $this->createMock(QueueInterface::class);
-        $queue->expects($this->once())->method('stats')->with('')->willReturn([
+        $queue->expects($this->once())->method('stats')->with('default')->willReturn([
             'queue' => 'default',
             'ready' => 1,
             'delayed' => 2,
@@ -39,7 +39,20 @@ class QueueCommandTest extends TestCase
 
         $command = $this->makeCommand(console: $console, queue: $queue);
 
-        $this->assertSame(0, $command->defaultAction('', true));
+        $this->assertSame(0, $command->defaultAction('default', true));
+    }
+
+    public function testPushAndStatsRequireAnExplicitQueue(): void
+    {
+        $queue = $this->createMock(QueueInterface::class);
+        $queue->expects($this->never())->method('push');
+        $queue->expects($this->never())->method('stats');
+        $console = $this->createMock(ConsoleInterface::class);
+        $console->expects($this->exactly(3))->method('error')->with($this->stringContains('Usage: queue:'))->willReturn(1);
+        $command = $this->makeCommand(console: $console, queue: $queue);
+        $this->assertSame(1, $command->defaultAction());
+        $this->assertSame(1, $command->statsAction('  '));
+        $this->assertSame(1, $command->pushAction());
     }
 
     public function testStatsActionRendersTableWhenJsonFalse(): void
@@ -330,7 +343,14 @@ class QueueCommandTest extends TestCase
         $this->assertSame(1, $command->workAction(''));
     }
 
-    public function testMigrateDueActionReleasesLeaderLockWhenMigrationThrows(): void
+    public static function releaseOutcomes(): iterable
+    {
+        yield 'release succeeds' => [false, ['migrate broken', 'next acquisition']];
+        yield 'release throws' => [true, ['migrate broken', 'release broken', 'next acquisition']];
+    }
+
+    #[DataProvider('releaseOutcomes')]
+    public function testMigrationFailureReleasesLeadershipAndRetries(bool $releaseFails, array $expected): void
     {
         $queue = $this->createMock(QueueInterface::class);
         $queue->expects($this->once())
@@ -338,20 +358,32 @@ class QueueCommandTest extends TestCase
             ->with('jobs', 100)
             ->willThrowException(new RuntimeException('migrate broken'));
 
+        $errors = [];
         $console = $this->createMock(ConsoleInterface::class);
-        $console->expects($this->once())
+        $console->expects($this->exactly(count($expected)))
             ->method('error')
-            ->with('Delay worker error: {message}', ['message' => 'migrate broken'], 1)
-            ->willThrowException(new StopQueueCommandLoop('stop'));
+            ->willReturnCallback(static function (string $message, array $context) use (&$errors, $expected): int {
+                $errors[] = $context['message'];
+                if (count($errors) === count($expected)) {
+                    throw new StopQueueCommandLoop('stop');
+                }
+                return 1;
+            });
 
-        $redis = new LeaderLockRedisStub();
-        $redis->getReturn = 'test-uuid';
+        $redis = $this->createMock(LeaderLockRedisStub::class);
+        $redis->method('get')->willReturn('test-uuid');
+        $redis->expects($this->once())->method('del')->willReturnCallback(static function () use ($releaseFails): int {
+            if ($releaseFails) {
+                throw new RuntimeException('release broken');
+            }
+            return 1;
+        });
 
         $command = $this->makeLoopCommand(
             queue: $queue,
             console: $console,
             redis: $redis,
-            nowMsValues: [1_000]
+            acquireThrowable: new RuntimeException('next acquisition'),
         );
 
         try {
@@ -360,7 +392,8 @@ class QueueCommandTest extends TestCase
         } catch (StopQueueCommandLoop) {
         }
 
-        $this->assertSame(1, $redis->delCalls);
+        $this->assertSame($expected, $errors);
+        $this->assertSame(2, $command->acquireCalls);
     }
 
     public function testMigrateDueActionRetriesWhenLeaderLockIsUnavailable(): void

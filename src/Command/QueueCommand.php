@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Switon\Queue\Command;
 
+use Switon\Core\Attribute\AiEntry;
 use Switon\Core\Attribute\Autowired;
 use Switon\Core\ConsoleInterface;
 use Switon\Core\Json;
@@ -28,15 +29,20 @@ use function usleep;
 /**
  * CLI entrypoints for `queue:stats`, `queue:push`, `queue:run`, `queue:work`, and `queue:migrate-due`.
  *
- * Use when operating queue transport state, one-shot consumers, or long-running workers from the console.
+ * Run a separate migration loop alongside workers for delayed delivery.
  *
  * Road-signs:
- * - statsAction() for queue counters
- * - pushAction() for ad hoc enqueue
- * - runAction() for one-shot consume
- * - workAction() for continuous worker loop
- * - migrateDueAction() for delayed queue promotion leader loop
+ * - queue names and job bindings: JobDiscoveryInterface
+ * - message delivery and delayed promotion: QueueInterface
+ * - synchronous dispatch failures: QueueFailed
+ * - asynchronous runner outcomes: RunnerFinished
+ *
+ * @see \Switon\Queue\JobDiscoveryInterface
+ * @see \Switon\Queue\QueueInterface
+ * @see \Switon\Queue\Event\QueueFailed
+ * @see \Switon\Executor\Event\RunnerFinished
  */
+#[AiEntry('queue-worker', 'worker', 'queue-consumer')]
 class QueueCommand
 {
     #[Autowired] protected ConsoleInterface $console;
@@ -54,6 +60,11 @@ class QueueCommand
     /** Shows queue stats as JSON or table output. */
     public function statsAction(string $queue = '', bool $json = true): int
     {
+        $queue = trim($queue);
+        if ($queue === '') {
+            return $this->console->error('Usage: queue:stats <queue>');
+        }
+
         $stats = $this->queue->stats($queue);
         if ($json) {
             $this->console->writeLn(Json::stringify($stats));
@@ -63,23 +74,28 @@ class QueueCommand
         $this->console->table(
             ['queue', 'ready', 'delayed', 'failed'],
             [[
-                $stats['queue'] ?? '',
-                $stats['ready'] ?? 0,
-                $stats['delayed'] ?? 0,
-                $stats['failed'] ?? 0,
+                $stats['queue'],
+                $stats['ready'],
+                $stats['delayed'],
+                $stats['failed'],
             ]]
         );
 
         return 0;
     }
 
-    /** Pushes one JSON payload to a logical queue. */
+    /** Push a JSON object or array to an explicit logical queue. */
     public function pushAction(string $queue = '', string $body = '{}', int $delay = 0): int
     {
+        $queue = trim($queue);
+        if ($queue === '') {
+            return $this->console->error('Usage: queue:push <queue>');
+        }
+
         try {
             $payload = Json::parse($body);
             if (!is_array($payload)) {
-                return $this->console->error('Body must be a JSON object.');
+                return $this->console->error('Body must be a JSON object or array.');
             }
             $id = $this->queue->push($queue, QueueEnvelope::of($payload), $delay);
             $this->console->writeLn('queued: ' . $id);
@@ -146,7 +162,7 @@ class QueueCommand
         }
     }
 
-    /** Runs the delayed-message migrator leader loop. */
+    /** Continuously promote delayed messages. Use a separate lockKey per independent queue group. */
     public function migrateDueAction(
         string $queue = '',
         int    $sleepMs = 200,
@@ -208,12 +224,21 @@ class QueueCommand
                     usleep($sleepMs * 1000);
                 }
             } catch (Throwable $e) {
+                $releaseFailure = null;
                 if ($isLeader) {
-                    $this->releaseLeaderLock($lockKey, $token);
                     $isLeader = false;
+                    try {
+                        $this->releaseLeaderLock($lockKey, $token);
+                    } catch (Throwable $releaseError) {
+                        $releaseFailure = $releaseError;
+                    }
                 }
 
                 $this->console->error('Delay worker error: {message}', ['message' => $e->getMessage()]);
+                if ($releaseFailure !== null) {
+                    $this->console->error('Delay lock release failed: {message}', ['message' => $releaseFailure->getMessage()]);
+                }
+
                 if ($sleepMs > 0) {
                     usleep($sleepMs * 1000);
                 }
