@@ -9,7 +9,7 @@ use Switon\Core\Attribute\AiEntry;
 use Switon\Core\RunnerInterface;
 
 /**
- * Binds a {@see RunnerInterface} implementation to a logical queue definition for {@see \Switon\Queue\JobDiscovery}.
+ * Mark a {@see RunnerInterface} implementation as a queued job handler for a logical queue.
  *
  * Guidance: one logical queue name per class; duplicates across classes are rejected during discovery scan.
  *

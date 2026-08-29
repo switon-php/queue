@@ -7,7 +7,7 @@ namespace Switon\Queue;
 use Switon\Core\Attribute\AiEntry;
 
 /**
- * Transport contract for logical queue messages.
+ * Job queue transport for background workers.
  *
  * Use a logical queue name. Pulling removes the message before the runner starts.
  *
@@ -15,9 +15,10 @@ use Switon\Core\Attribute\AiEntry;
  * - message body and headers: QueueEnvelope
  * - background job declaration: Queued / RunnerInterface
  * - queue mappings: JobDiscoveryInterface
- * - workers and delayed delivery: QueueCommand
+ * - delayed jobs: push() with delay / queue:migrate-due
  * - dispatch failures and runner outcomes: QueueFailed / RunnerFinished
  *
+ * @see \Switon\Schedule\Attribute\Scheduled Recurring tasks (switon/schedule)
  * @see \Switon\Rpc\RpcInterface Wait for a worker reply (switon/rpc)
  * @see \Switon\Queue\Attribute\Queued
  * @see \Switon\Queue\QueueEnvelope
