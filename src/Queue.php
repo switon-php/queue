@@ -160,7 +160,7 @@ class Queue implements QueueInterface
         $concurrency = $definition['concurrency'] ?? 1;
         if ($jobClass === null) {
             Exception::raise(
-                'Queue "{queue}" is not mapped to a runner (#[Queued] scan or switon.jobs).',
+                'Queue "{queue}" is not mapped to a runner. Add #[Queued("{queue}")] to a RunnerInterface class or register switon.jobs.',
                 ['queue' => $queue]
             );
         }
