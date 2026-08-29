@@ -14,6 +14,9 @@ use Switon\Core\RunnerInterface;
 use Switon\Queue\Attribute\Queued;
 
 use function array_keys;
+use function array_map;
+use function is_a;
+use function strval;
 use function trim;
 
 /**
@@ -22,12 +25,13 @@ use function trim;
  * Guidance: Framework package jobs belong in composer.json `extra.switon.jobs`; app jobs under `@app/Job` and `@app/Areas/{area}/Job` are scanned automatically.
  *
  * Road-signs:
- * - all()
- * - app: {@see ClassScannerInterface} + <code>$paths</code> + {@see Queued} + {@see RunnerInterface}
- * - packages: {@see ComposerExtraInterface::collect()} <code>switon.jobs</code>
+ * - application job scan: ClassScannerInterface
+ * - package job metadata: ComposerExtraInterface
+ * - queue binding and execution: Queued / RunnerInterface
  *
  * @see \Switon\Queue\JobDiscoveryInterface
  * @see \Switon\Core\ClassScannerInterface
+ * @see \Switon\Core\RunnerInterface
  * @see \Switon\ComposerExtra\ComposerExtraInterface
  * @see \Switon\Queue\Attribute\Queued
  */
@@ -36,14 +40,14 @@ class JobDiscovery implements JobDiscoveryInterface
     #[Autowired] protected ClassScannerInterface $classScanner;
     #[Autowired] protected ComposerExtraInterface $composerExtra;
 
-    /** @var array<string, string> */
+    /** @var array<int|string, string> */
     #[Autowired] protected array $paths
         = [
             '@app/Job/*Job.php' => 'App\\Job\\*Job',
             '@app/Areas/*/Job/*Job.php' => 'App\\Areas\\*\\Job\\*Job',
         ];
 
-    /** @var array<string, array{class: class-string<RunnerInterface>, concurrency: int}>|null */
+    /** @var array<array-key, array{class: class-string<RunnerInterface>, concurrency: int}>|null */
     protected ?array $jobs = null;
 
     /** {@inheritDoc} */
@@ -53,24 +57,25 @@ class JobDiscovery implements JobDiscoveryInterface
             return $this->jobs;
         }
 
-        /** @var array<int, class-string> $classes */
-        $classes = [];
-        foreach ($this->classScanner->scan($this->paths, Queued::class, RunnerInterface::class) as $className) {
-            $classes[] = $className;
-        }
-        foreach ($this->composerExtra->collect('switon.jobs') as $className) {
-            $classes[] = $className;
-        }
+        $classes = $this->classScanner->scan($this->paths, Queued::class);
+        /** @var array<int|string, class-string> $packageJobs */
+        $packageJobs = $this->composerExtra->collect('switon.jobs');
 
         $jobs = [];
-        foreach ($classes as $class) {
-            /** @var class-string<RunnerInterface> $class */
+        foreach ([...$classes, ...$packageJobs] as $class) {
             $reflection = new ReflectionClass($class);
 
             $queued = Attributes::first($reflection, Queued::class);
             if ($queued === null) {
                 continue;
             }
+            if (!is_a($class, RunnerInterface::class, true)) {
+                MisuseException::raise(
+                    'Queued class must implement {interface}: {class}',
+                    ['interface' => RunnerInterface::class, 'class' => $class]
+                );
+            }
+
             $queue = trim($queued->queue);
             if ($queue === '') {
                 continue;
@@ -96,6 +101,6 @@ class JobDiscovery implements JobDiscoveryInterface
     /** {@inheritDoc} */
     public function queues(): array
     {
-        return array_keys($this->all());
+        return array_map(strval(...), array_keys($this->all()));
     }
 }

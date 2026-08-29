@@ -13,17 +13,23 @@ use Switon\Core\RunnerInterface;
  * to runner class and concurrency settings.
  *
  * Road-signs:
- * - all() for full queue => job definition map
- * - queues() for queue-name list only
+ * - queue job declaration: Queued
+ * - background worker and delay migrator: QueueCommand
+ * - runner dispatch: QueueInterface::consume()
  *
  * @see \Switon\Queue\JobDiscovery
+ * @see \Switon\Queue\Attribute\Queued
+ * @see \Switon\Queue\Command\QueueCommand
+ * @see \Switon\Queue\QueueInterface::consume()
  */
 interface JobDiscoveryInterface
 {
     /**
-     * Returns all discovered queue definitions.
+     * Returns definitions keyed by queue name. PHP converts integer-like keys to integers.
      *
-     * @return array<string, array{class: class-string<RunnerInterface>, concurrency: int}> queue => definition
+     * @return array<array-key, array{class: class-string<RunnerInterface>, concurrency: int}> queue => definition
+     *
+     * @throws \Switon\Core\Exception\MisuseException If a queued class lacks RunnerInterface or bindings conflict.
      */
     public function all(): array;
 

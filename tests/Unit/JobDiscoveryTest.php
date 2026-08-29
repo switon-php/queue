@@ -4,7 +4,10 @@ declare(strict_types=1);
 
 namespace Switon\Queue\Tests\Unit;
 
+use ArrayIterator;
+use PHPUnit\Framework\Attributes\TestWith;
 use Switon\ComposerExtra\ComposerExtraInterface;
+use Switon\Core\ClassScanner;
 use Switon\Core\ClassScannerInterface;
 use Switon\Core\Exception\MisuseException;
 use Switon\Core\RunnerInterface;
@@ -13,6 +16,8 @@ use Switon\Queue\JobDiscovery;
 use Switon\Queue\Tests\Fixtures\EmptyQueueNameJob;
 use Switon\Queue\Tests\Fixtures\InvalidConcurrencyJob;
 use Switon\Queue\Tests\Fixtures\MailJob;
+use Switon\Queue\Tests\Fixtures\MissingRunnerJob;
+use Switon\Queue\Tests\Fixtures\NumericQueueJob;
 use Switon\Queue\Tests\Fixtures\OtherMailJob;
 use Switon\Queue\Tests\Fixtures\ReportsJob;
 use Switon\Queue\Tests\Fixtures\UnqueuedJob;
@@ -30,16 +35,15 @@ class JobDiscoveryTest extends TestCase
                     '@app/Job/*Job.php' => 'App\\Job\\*Job',
                     '@app/Areas/*/Job/*Job.php' => 'App\\Areas\\*\\Job\\*Job',
                 ],
-                Queued::class,
-                RunnerInterface::class
+                Queued::class
             )
-            ->willReturn([]);
+            ->willReturn([MailJob::class]);
 
         $composerExtra = $this->createMock(ComposerExtraInterface::class);
         $composerExtra->expects($this->once())
             ->method('collect')
             ->with('switon.jobs')
-            ->willReturn([MailJob::class, ReportsJob::class]);
+            ->willReturn([ReportsJob::class]);
 
         $discovery = $this->make(JobDiscovery::class, [
             'classScanner' => $classScanner,
@@ -53,6 +57,49 @@ class JobDiscoveryTest extends TestCase
             ],
             $discovery->all()
         );
+    }
+
+    public function testRealScanMergesMarkedJobsWithNamedPackageEntries(): void
+    {
+        $extra = $this->createStub(ComposerExtraInterface::class);
+        $extra->method('collect')->willReturn(['reports' => ReportsJob::class, UnqueuedJob::class]);
+        $discovery = $this->make(JobDiscovery::class, [
+            'classScanner' => new ClassScanner(),
+            'paths' => new ArrayIterator([UnqueuedJob::class, MailJob::class]),
+            'composerExtra' => $extra,
+        ]);
+
+        self::assertSame(['emails', 'reports'], $discovery->queues());
+    }
+
+    public function testQueuesPreservesNumericQueueNamesAsStrings(): void
+    {
+        $extra = $this->createStub(ComposerExtraInterface::class);
+        $extra->method('collect')->willReturn([]);
+        $discovery = $this->make(JobDiscovery::class, [
+            'classScanner' => new ClassScanner(),
+            'paths' => new ArrayIterator([NumericQueueJob::class]),
+            'composerExtra' => $extra,
+        ]);
+
+        self::assertSame(['123'], $discovery->queues());
+    }
+
+    #[TestWith([false], 'application scan')]
+    #[TestWith([true], 'Composer job')]
+    public function testQueuedClassMustImplementRunner(bool $fromComposer): void
+    {
+        $extra = $this->createStub(ComposerExtraInterface::class);
+        $extra->method('collect')->willReturn($fromComposer ? [MissingRunnerJob::class] : []);
+        $discovery = $this->make(JobDiscovery::class, [
+            'classScanner' => new ClassScanner(),
+            'paths' => new ArrayIterator($fromComposer ? [] : [MissingRunnerJob::class]),
+            'composerExtra' => $extra,
+        ]);
+
+        $this->expectException(MisuseException::class);
+        $this->expectExceptionMessage('Queued class must implement ' . RunnerInterface::class . ': ' . MissingRunnerJob::class);
+        $discovery->all();
     }
 
     public function testAllCachesScanResult(): void

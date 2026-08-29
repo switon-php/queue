@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Switon\Queue\Attribute;
 
 use Attribute;
+use Switon\Core\Attribute\AiEntry;
 use Switon\Core\RunnerInterface;
 
 /**
@@ -13,17 +14,28 @@ use Switon\Core\RunnerInterface;
  * Guidance: one logical queue name per class; duplicates across classes are rejected during discovery scan.
  *
  * Road-signs:
- * - queue for the logical queue name
- * - concurrency for executor submit threshold
+ * - job execution contract: RunnerInterface
+ * - queue name / concurrency discovery: JobDiscovery
+ * - message payload / headers: QueueEnvelope
+ * - message delivery / consumption: QueueInterface
+ * - concurrent execution and completion: ExecutorInterface / RunnerFinished
  *
  * @see \Switon\Queue\JobDiscovery
+ * @see \Switon\Core\RunnerInterface
+ * @see \Switon\Queue\QueueEnvelope
+ * @see \Switon\Queue\QueueInterface
+ * @see \Switon\Executor\ExecutorInterface::submit()
+ * @see \Switon\Executor\Event\RunnerFinished
  */
+#[AiEntry('job', 'queued', 'background-job')]
 #[Attribute(Attribute::TARGET_CLASS)]
 class Queued
 {
     /**
      * @param string $queue Logical queue name discovered by {@see \Switon\Queue\JobDiscovery}
-     * @param int $concurrency Values >= 1; values greater than 1 dispatch through executor submit()
+     * @param int $concurrency Values up to 1 run inline. Higher values limit concurrent
+     *     executions through ExecutorInterface::submit(), which schedules a coroutine
+     *     when coroutines are enabled and runs inline otherwise.
      */
     public function __construct(
         public string $queue,
