@@ -31,13 +31,12 @@ use Switon\Core\Attribute\AiEntry;
 interface QueueInterface
 {
     /**
-     * Enqueue one message to a logical queue name.
+     * Set the envelope queue, fill an empty message ID and replace a non-positive
+     * timestamp before encoding. These changes remain even if enqueueing fails.
      *
-     * `queue` is the target logical queue name; `envelope` carries body, headers, and transport metadata.
+     * @param int $delay Positive seconds defer delivery until migration. Otherwise enqueue immediately.
      *
-     * @param int $delay Delay in seconds; 0 means immediate enqueue.
-     *
-     * @return string Message ID, also assigned to the supplied envelope along with queue and timestamp
+     * @return string The envelope's message ID
      *
      * @throws Exception When Redis reports a failed enqueue. Counters and listeners run after the write.
      */
@@ -50,7 +49,7 @@ interface QueueInterface
      * @param string|list<string> $queues
      * @param float $timeout Timeout in seconds; 0 means wait indefinitely.
      *
-     * @return QueueEnvelope|null Pulled message, or null when the timeout expires without a message
+     * @return QueueEnvelope|null Null when discovery finds no queues or Redis returns no message.
      */
     public function pull(string|array $queues, float $timeout = 0): ?QueueEnvelope;
 
@@ -79,8 +78,12 @@ interface QueueInterface
     public function stats(string $queue): array;
 
     /**
-     * Pass the entire envelope to the discovered runner. Concurrent submission may
-     * return before the runner finishes. Synchronous failures propagate to the caller.
+     * Pass the entire envelope to the mapped runner. Inline success emits `QueueConsumed`.
+     * With coroutines and concurrency above one, a successful handoff returns without
+     * that event. Observe `RunnerFinished` for the outcome of a runner that started.
+     *
+     * Inline execution or submission failures emit `QueueFailed` and propagate.
+     * A missing mapping throws before `QueueConsuming` or `QueueFailed`.
      */
     public function consume(QueueEnvelope $envelope): void;
 }

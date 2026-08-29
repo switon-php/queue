@@ -105,7 +105,7 @@ class QueueCommand
         }
     }
 
-    /** Pulls and consumes at most one message. */
+    /** Wait up to one second for a ready message. An empty poll also returns exit code zero. */
     public function runAction(string $queue = ''): int
     {
         $names = $this->parseQueueNames($queue);
@@ -129,7 +129,10 @@ class QueueCommand
         }
     }
 
-    /** Runs a continuous worker loop for one or more queues. */
+    /**
+     * Consume ready messages continuously. Run delayed migration separately.
+     * Sleep after an empty poll or worker error. Failed messages are never requeued here.
+     */
     public function workAction(string $queue = '', int $timeout = 0, int $sleepMs = 200): int
     {
         $names = $this->parseQueueNames($queue);
