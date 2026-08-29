@@ -18,12 +18,13 @@ use Switon\Core\Attribute\AiEntry;
  * - workers and delayed delivery: QueueCommand
  * - dispatch failures and runner outcomes: QueueFailed / RunnerFinished
  *
+ * @see \Switon\Rpc\RpcInterface Wait for a worker reply (switon/rpc)
  * @see \Switon\Queue\Attribute\Queued
  * @see \Switon\Queue\QueueEnvelope
  * @see \Switon\Queue\JobDiscoveryInterface
  * @see \Switon\Queue\Command\QueueCommand
  * @see \Switon\Queue\Event\QueueFailed
- * @see \Switon\Executor\Event\RunnerFinished
+ * @see \Switon\Executor\Event\RunnerFinished Job execution outcome (switon/executor)
  * @see \Switon\Core\RunnerInterface
  * @see \Switon\Queue\Queue
  */

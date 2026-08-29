@@ -17,7 +17,7 @@ use Throwable;
  * Log category: `switon.queue.failed`
  *
  * @see \Switon\Queue\Queue::consume()
- * @see \Switon\Queue\Event\QueueConsuming
+ * @see \Switon\Executor\Event\RunnerFinished Execution errors after asynchronous handoff
  */
 #[EventLevel(Severity::ERROR)]
 class QueueFailed implements JsonSerializable, SenderAwareInterface

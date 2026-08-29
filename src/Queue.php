@@ -28,6 +28,8 @@ use function is_string;
  * Guidance: API arguments and <code>QueueEnvelope::$queue</code> are logical queue names.
  * Queue names starting with `.` skip stats tracking.
  *
+ * @see \Switon\Redis\ClientInterface Queue storage and delayed delivery (switon/redis)
+ * @see \Switon\Executor\ExecutorInterface Job execution and concurrency (switon/executor)
  * @see \Switon\Queue\QueueInterface
  * @see \Switon\Queue\JobDiscoveryInterface
  */

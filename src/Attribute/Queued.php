@@ -14,16 +14,17 @@ use Switon\Core\RunnerInterface;
  * Guidance: one logical queue name per class; duplicates across classes are rejected during discovery scan.
  *
  * Road-signs:
- * - job execution contract: RunnerInterface
+ * - runner input: RunnerInterface::run() / QueueEnvelope
  * - queue name / concurrency discovery: JobDiscovery
- * - message payload / headers: QueueEnvelope
- * - message delivery / consumption: QueueInterface
+ * - publish a job: QueueEnvelope::of() / QueueInterface::push()
+ * - poll once / run a worker: queue:run / queue:work
  * - concurrent execution and completion: ExecutorInterface / RunnerFinished
  *
  * @see \Switon\Queue\JobDiscovery
  * @see \Switon\Core\RunnerInterface
  * @see \Switon\Queue\QueueEnvelope
- * @see \Switon\Queue\QueueInterface
+ * @see \Switon\Queue\QueueInterface::push()
+ * @see \Switon\Queue\Command\QueueCommand
  * @see \Switon\Executor\ExecutorInterface::submit()
  * @see \Switon\Executor\Event\RunnerFinished
  */

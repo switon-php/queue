@@ -15,7 +15,7 @@ use Switon\Queue\QueueEnvelope;
  * Log category: `switon.queue.consumed`
  *
  * @see \Switon\Queue\Queue::consume()
- * @see \Switon\Queue\Event\QueueConsuming
+ * @see \Switon\Executor\Event\RunnerFinished Runner outcomes including asynchronous jobs
  */
 #[EventLevel(Severity::DEBUG)]
 class QueueConsumed implements SenderAwareInterface
