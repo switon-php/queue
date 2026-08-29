@@ -1,60 +1,25 @@
 # Queue FAQ {#queue-faq}
 
-Short answers for jobs, envelopes, delays, and workers.
+## Workers and delivery {#workers}
 
-> **Prerequisites:** [Queue Package](README.md)
+### Why did `push()` succeed but the worker cannot find a runner? {#mapping}
 
-## Getting Started {#getting-started}
+Producers can enqueue without a local job. Check the consumer's filename, namespace, `#[Queued]` name and `RunnerInterface` implementation against the [discovery rules](README.md#discovery). Restart the worker after a mapping change.
 
-### How do I register a job? {#register-job}
+### Why is one queue taking all the work? {#priority}
 
-Add `#[Queued('queue-name')]` to a class that implements `Switon\Core\RunnerInterface`.
+When multiple lists are ready, their order matters. A busy first queue can keep later queues waiting. Use separate workers for independent capacity.
 
-### Where does discovery look? {#discovery-sources}
+### Do I need Schedule for delayed jobs? {#delay}
 
-By default it scans app job paths and `Composer` extra jobs under `switon.jobs`.
+No. Start [the migration loop](README.md#delayed-migration) alongside a worker. Use Schedule when the application should create new work at recurring times.
 
-If a class carries multiple `#[Queued]` attributes, discovery uses the first one. Empty queue names are skipped.
+## Queue statistics {#queue-statistics}
 
-### What does `QueueEnvelope::of()` fill? {#envelope-of}
+### Why does `failed` stay at zero after a job throws? {#failed}
 
-It fills `body` and `headers`. Set top-level protocol fields directly on the envelope when you need them.
+`stats()` reads the length of a Redis list named `failed` for that queue. The built-in consumer emits `QueueFailed` for synchronous dispatch failures and leaves that list untouched. See [delivery behavior](design.md#delivery).
 
-## Behavior {#behavior}
+### Why is `pushed` larger than `ready`? {#stats}
 
-### Does `pull()` move delayed jobs? {#pull-delayed}
-
-No. Delayed jobs become ready only after `migrateDue()` runs.
-
-`pull()` uses Redis `BRPOP`; `timeout = 0` means block until a job arrives.
-
-### What does `consume()` do? {#consume}
-
-It resolves the runner for the envelope queue and delegates execution to the executor layer.
-
-### What does `concurrency` in `#[Queued]` do? {#queued-concurrency}
-
-It tells `Queue` which executor path to use for that discovered job. It does not change queue routing or worker ownership.
-
-### What happens if I push to an unmapped queue? {#unmapped-queue}
-
-`push()` still succeeds. The problem appears later when `consume()` cannot resolve a runner.
-
-### Can a queue name start with `.`? {#dot-queue}
-
-Yes. Dot-prefixed queues skip stats counters.
-
-## Workers {#workers}
-
-### Do I need a separate migrator process? {#separate-migrator}
-
-Not always, but some loop must call `migrateDue()`.
-
-### What CLI actions are available? {#cli-actions}
-
-The package ships `queue:stats`, `queue:push`, `queue:run`, `queue:work`, and `queue:migrate-due`.
-`queue:run` uses a short one-second pull window, while `queue:work` can block when `timeout` is `0`.
-
-### What does `failed` in stats mean? {#failed-stats}
-
-It reflects Redis state for failed items; the transport itself does not write failed entries.
+`ready` and `delayed` are current depths. `counter.pushed` includes accepted immediate and delayed pushes. Consumption does not decrease it. Counter hashes expire after 30 days without an update. Names starting with `.` skip these counters.

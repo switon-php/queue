@@ -1,129 +1,108 @@
 # Queue Package {#queue-package}
 
-`switon/queue` is a Redis-backed job queue. Jobs are `Switon\Core\RunnerInterface` classes bound to one queue name through `#[Queued]`. Choose it for asynchronous, at-least-once jobs inside one PHP application; retry policy, dead-letter strategy, and worker orchestration stay with the application.
+Use `Switon\Queue\QueueInterface` to send work to another process through Redis.
+Pulling removes a message before the job runs. There is no acknowledgement or automatic
+retry. Track completion in your application when losing a job would matter.
 
 **Key features:**
 
-- **Envelope transport:** `QueueEnvelope` carries body, headers, queue name, and message metadata.
-- **Delayed delivery:** `push()` enqueues immediately or into a delayed sorted set; `migrateDue()` makes them ready.
-- **Job discovery:** `#[Queued('queue-name', concurrency: N)]` binds one runner class to one queue.
-- **Worker commands:** `queue:stats`, `queue:push`, `queue:run`, `queue:work`, and `queue:migrate-due`.
-- **Shard-free routing:** one queue name maps to exactly one runner definition.
-
----
+- Map a logical queue name to a runner with `#[Queued]`.
+- Give workers a priority order across multiple queues.
+- Move delayed messages into ready lists from a separate process.
 
 ## Installation {#installation}
 
-**Requirements:** PHP 8.3+, `switon/core`, `switon/redis`, `switon/executor`, `switon/composer-extra`, `psr/event-dispatcher`
+Use PHP 8.3+ and configure [Switon Redis](https://github.com/switon-php/redis/blob/main/docs/README.md) in the application.
 
 ```bash
 composer require switon/queue
 ```
 
----
-
 ## Quick Start {#quick-start}
 
-Define one runner, push one envelope, then let the CLI worker consume it.
+Install the [catalog job](../README.md#quick-start) in `app/Job/RefreshCatalogJob.php`.
+With `Switon\Queue\QueueInterface` injected as `$queue`, enqueue a refresh.
 
 ```php
-namespace App\Job;
-
-use Switon\Core\RunnerInterface;
-use Switon\Queue\Attribute\Queued;
-use Switon\Queue\QueueEnvelope;
-
-#[Queued('emails', concurrency: 2)]
-final class SendWelcomeEmailJob implements RunnerInterface
-{
-    /**
-     * @param QueueEnvelope $payload
-     */
-    public function run(mixed $payload): mixed
-    {
-        // send email with $payload->body['userId']
-        return null;
-    }
-}
+$id = $queue->push('catalog', \Switon\Queue\QueueEnvelope::of(['productId' => 42]));
 ```
 
-```php
-use Switon\Core\Attribute\Autowired;
-use Switon\Queue\QueueEnvelope;
-use Switon\Queue\QueueInterface;
-
-final class UserService
-{
-    #[Autowired] protected QueueInterface $queue;
-
-    public function register(int $userId): void
-    {
-        $this->queue->push('emails', QueueEnvelope::of(['userId' => $userId]));
-    }
-}
-```
-
-```bash
-bash bin/console queue:work
-```
-
----
+Run `bash bin/console queue:run catalog` in the application directory.
+The worker passes the envelope to `RefreshCatalogJob::run()` with `42` in
+`$payload->body['productId']`. The producer receives the message ID immediately.
 
 ## Core Concepts {#core-concepts}
 
-### Queue Envelope {#queue-envelope}
+### Where does my job go? {#discovery}
 
-`Switon\Queue\QueueEnvelope` is the transport unit. It carries `message_id`, `queue`, `timestamp`, optional protocol fields (`type`, `correlation_id`, `reply_to`, `expiration`), `body`, and `headers`.
+The [catalog example](../README.md) uses `catalog` as a logical queue name. Producers need only the name and an envelope. Consumers need a discovered `Switon\Core\RunnerInterface` implementation with `#[Queued('catalog')]`.
 
-`QueueEnvelope::of($body, $headers)` is the payload-side helper; set protocol fields directly on the envelope when you need them.
+| Source | Discovery convention |
+| --- | --- |
+| Application | `@app/Job/*Job.php` → `App\Job\*Job` |
+| Area | `@app/Areas/*/Job/*Job.php` → `App\Areas\*\Job\*Job` |
+| Composer package | List the job classes under `extra.switon.jobs` |
 
-### Push and Pull {#push-pull}
+For both application and package jobs, discovery skips classes without `#[Queued]` and raises `MisuseException` if a marked class lacks `RunnerInterface`.
 
-`push($queue, $envelope, $delay)` stores one envelope in Redis: missing `message_id` gets a new UUID, missing `timestamp` gets the current time. `delay = 0` writes to the ready list; `delay > 0` writes to the delayed sorted set.
+One name maps to one job definition. Discovery rejects conflicting bindings and caches the map. Restart long-running workers after changing a binding.
 
-`pull($queues, $timeout)` reads one ready envelope. An empty `$queues` list falls back to discovered queue names. The timeout is passed to Redis `BRPOP`; `0` blocks until a job arrives. `pull()` does not migrate delayed messages.
+### What does the runner receive? {#envelope}
 
-`Switon\Queue\Event\QueuePushed` and `Switon\Queue\Event\QueuePulled` fire after each operation.
+`QueueEnvelope::of($body, $headers)` takes two arrays. The runner receives the entire envelope as `$payload`. Read business data from `$payload->body`. JSON objects inside it return as associative arrays.
 
-### Delayed Migration {#delayed-migration}
+`push()` assigns the queue name, generates a missing `message_id` and fills a non-positive `timestamp`. It returns the ID and mutates the supplied envelope. Create a fresh envelope for each distinct message. `type`, `correlation_id`, `reply_to` and `expiration` are optional metadata. The transport does not enforce `expiration`.
 
-Delayed messages become ready only when some loop calls `migrateDue($queues)`. The call drains due messages in batches and is throttled per queue per PHP process by the `dueEvery` setting. `queue:migrate-due` is the shipped CLI loop; `pull()` itself does no migration.
+### Which process do I run? {#workers}
 
-### Consume {#consume}
+| Command | Behavior |
+| --- | --- |
+| `queue:push catalog --body='{"productId":42}'` | Enqueue JSON on one named queue |
+| `queue:stats catalog` | Inspect one named queue |
+| `queue:run catalog` | Wait up to one second for one ready message and dispatch it if present |
+| `queue:work catalog,emails` | Continuously consume ready messages in the specified queue priority order |
+| `queue:migrate-due catalog,emails` | Continuously move due messages into ready lists |
 
-`consume($envelope)` looks up the runner class for `$envelope->queue` and delegates execution to the executor.
+Run commands through `bash bin/console`. Omitting names for `run`, `work` or `migrate-due` selects discovered queues. A worker's default pull timeout of zero waits indefinitely. A worker reports synchronous errors and continues. The failed message is not automatically requeued.
 
-- unmapped queues fail when `consume()` runs (not at `push()`)
-- `concurrency = 1` uses the direct `invoke()` path; `concurrency > 1` submits to the executor
-- `queue:work` accepts one queue, a comma list, or no argument (which uses discovered queues)
+### Why is a delayed message still waiting? {#delayed-migration}
 
-### Discovery {#discovery}
+```php
+$queue->push('catalog', \Switon\Queue\QueueEnvelope::of(['productId' => 42]), delay: 60);
+```
 
-`Switon\Queue\JobDiscovery` builds queue definitions from two sources:
+After 60 seconds the message becomes eligible. Run these in separate processes to promote and consume it.
 
-- app scan paths `@app/Job/*Job.php` and `@app/Areas/*/Job/*Job.php`
-- Composer `extra.switon.jobs`
+```bash
+bash bin/console queue:migrate-due catalog
+bash bin/console queue:work catalog
+```
 
-Each discovered class must implement `Switon\Core\RunnerInterface` and carry `#[Queued('queue-name')]`. Empty queue names are skipped; duplicate queue names fail discovery; only the first `#[Queued]` on a class is used.
+Neither `pull()` nor `queue:work` promotes delayed messages. A custom loop can call `migrateDue('catalog', 100)`. The limit controls the size of each Redis read. One call drains batches until no due entries remain. Passing `[]` directly to `migrateDue()` does nothing, while `pull([])` uses discovery.
 
-### Stats {#stats}
+See [migration failures](design.md#migration) before manually resending a delayed message.
 
-`stats($queue)` returns `queue`, `prefix`, `ready`, `delayed`, `failed`, and `counter` for one queue. `failed` is read from Redis state; this transport does not write failed items itself. Queue names starting with `.` skip the counter hash.
+## Configuration {#configuration}
 
----
+The default Redis prefix is `queue:`. Set a distinct prefix in `switon.yml` for each application sharing the same database. Use the same settings on the producer, migrator and consumer.
 
-## Keep in Mind {#keep-in-mind}
+```yaml
+Switon\Queue\QueueInterface:
+  prefix: 'shop:queue:'
+  dueEvery: 1
+```
 
-- `pull()` never migrates delayed jobs; some loop must call `migrateDue()`.
-- `consume()` succeeds only after discovery resolves a runner for the envelope queue.
-- `queue:run` uses a short one-second pull window; `queue:work` blocks when `timeout` is `0`.
-- Dot-prefixed queue names (for example `.rpc.reply.{uuid}`) skip stats counters.
+`dueEvery` sets the minimum seconds between migration passes per queue on the same instance. The migrator uses a separate leader key, default `queue:delay:migrator:leader`. Give independent groups distinct keys, for example `queue:migrate-due catalog --lock-key=shop:catalog:migrator`. Replicas covering the same group should share a leader key.
 
----
+## Option Discovery {#option-discovery}
+
+In an application with Beacon and Queue installed, inspect the queue service options.
+
+```bash
+bash bin/console config:options 'Switon\Queue\QueueInterface'
+```
 
 ## Next {#next}
 
-- **Common questions:** [FAQ](faq.md#queue-faq)
-- **Design split:** [Design Rationale](design.md#design-rationale)
-- **Parallel execution:** [Executor Package](https://github.com/switon-php/executor/blob/main/docs/README.md)
-- **Redis transport:** [Redis Package](https://github.com/switon-php/redis/blob/main/docs/README.md)
+- [Understand delivery guarantees and completion events](design.md)
+- [Troubleshoot workers and queue counts](faq.md)
