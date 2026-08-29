@@ -5,8 +5,11 @@ declare(strict_types=1);
 namespace Switon\Queue\Tests\Unit;
 
 use Psr\EventDispatcher\EventDispatcherInterface;
+use RuntimeException;
+use stdClass;
 use Switon\Core\ClockInterface;
 use Switon\Core\ContainerInterface;
+use Switon\Core\Exception\JsonException;
 use Switon\Core\RandomInterface;
 use Switon\Core\RunnerInterface;
 use Switon\Core\Runtime;
@@ -26,14 +29,50 @@ use Switon\Queue\Tests\Fixtures\EmailsDummyJob;
 use Switon\Queue\Tests\Fixtures\EnvelopeAwareJob;
 use Switon\Queue\Tests\Fixtures\FailingJob;
 use Switon\Queue\Tests\Fixtures\MailJob;
-use Switon\Redis\ClientInterface;
 use Switon\Queue\Tests\TestCase;
-use RuntimeException;
+use Switon\Redis\ClientInterface;
 use Throwable;
-use stdClass;
 
 class QueueTest extends TestCase
 {
+    public function testRejectedWritesDoNotCountOrAnnounceMessages(): void
+    {
+        $redis = new class () extends FakeRedisClient {
+            public function lPush(string $key, string $value): false
+            {
+                return false;
+            }
+
+            public function zAdd(string $key, int $score, string $member): false
+            {
+                return false;
+            }
+        };
+        $events = new FakeEventDispatcher();
+        $queue = $this->makeQueue($redis, [], $events);
+        foreach ([0, 10] as $delay) {
+            try {
+                $queue->push('emails', QueueEnvelope::of(), $delay);
+                $this->fail('Expected a failed Redis write');
+            } catch (Exception $e) {
+                $this->assertStringContainsString('emails', $e->getMessage());
+            }
+        }
+        $this->assertSame([], $queue->stats('emails')['counter']);
+        $this->assertSame([], $events->eventClasses());
+    }
+
+    public function testEncodingFailureDoesNotIncrementPushed(): void
+    {
+        $queue = $this->makeQueue(new FakeRedisClient());
+        try {
+            $queue->push('emails', QueueEnvelope::of(['invalid' => INF]));
+            $this->fail('Expected JSON encoding to fail');
+        } catch (JsonException) {
+            $this->assertSame([], $queue->stats('emails')['counter']);
+        }
+    }
+
     public function testPushAndStats(): void
     {
         $redis = new FakeRedisClient();
@@ -153,9 +192,12 @@ class QueueTest extends TestCase
         try {
             $queue->consume($envelope);
             $this->fail('Expected RuntimeException from failing job.');
-        } catch (Throwable) {
+        } catch (RuntimeException $e) {
+            $this->assertSame('fail', $e->getMessage());
         }
 
+        $this->assertSame(0, $queue->stats('failing')['ready']);
+        $this->assertSame(0, $queue->stats('failing')['failed']);
         $this->assertSame([QueueConsuming::class, QueueFailed::class], $events->eventClasses());
         $failed = $events->events[1];
         $this->assertInstanceOf(QueueFailed::class, $failed);
@@ -302,6 +344,82 @@ class QueueTest extends TestCase
         $this->assertSame(0, $queue->migrateDue('emails'));
         $this->assertSame(0, $queue->stats('emails')['ready']);
         $this->assertSame(0, $queue->stats('emails')['delayed']);
+    }
+
+    public function testRejectedDelayedReadIsNotAnEmptyQueue(): void
+    {
+        $redis = $this->createMock(FakeRedisClient::class);
+        $redis->expects($this->once())->method('zRangeByScore')->willReturn(false);
+
+        $this->expectException(Exception::class);
+        $this->expectExceptionMessage('emails');
+        $this->makeQueue($redis)->migrateDue('emails');
+    }
+
+    public function testRejectedRemovalStopsMigrationWithoutRescanningTheSameMessage(): void
+    {
+        $redis = $this->createPartialMock(FakeRedisClient::class, ['zRem']);
+        $redis->expects($this->once())->method('zRem')->willReturn(false);
+        $redis->zAdd('queue:test:delayed:emails', 1, '{"message_id":"one"}');
+        $queue = $this->makeQueue($redis);
+
+        $this->expectException(Exception::class);
+        $this->expectExceptionMessage('emails');
+        try {
+            $queue->migrateDue('emails');
+        } finally {
+            $this->assertSame(1, $queue->stats('emails')['delayed']);
+            $this->assertSame(0, $queue->stats('emails')['ready']);
+        }
+    }
+
+    public function testRejectedReadyPushRestoresTheOriginalMessageForTheNextPass(): void
+    {
+        $redis = $this->createPartialMock(FakeRedisClient::class, ['lPush']);
+        $redis->expects($this->once())->method('lPush')->willReturn(false);
+        $payload = '{"queue":"emails","message_id":"one","body":{"id":42}}';
+        $redis->zAdd('queue:test:delayed:emails', 1, $payload);
+        $queue = $this->makeQueue($redis);
+
+        $this->expectException(Exception::class);
+        $this->expectExceptionMessage('emails');
+        try {
+            $queue->migrateDue('emails');
+        } finally {
+            $this->assertSame([$payload => 1_700_000_000], $redis->zsetMembers('queue:test:delayed:emails'));
+            $this->assertSame(0, $queue->stats('emails')['ready']);
+            $this->assertSame([], $queue->stats('emails')['counter']);
+        }
+    }
+
+    public function testRejectedRestorationReportsBothFailedWrites(): void
+    {
+        $redis = $this->createMock(FakeRedisClient::class);
+        $redis->expects($this->once())->method('zRangeByScore')->willReturn(['original']);
+        $redis->expects($this->once())->method('zRem')->willReturn(1);
+        $redis->expects($this->once())->method('lPush')->willReturn(false);
+        $redis->expects($this->once())->method('zAdd')
+            ->with('queue:test:delayed:emails', 1_700_000_000, 'original')->willReturn(false);
+
+        $this->expectException(Exception::class);
+        $this->expectExceptionMessage('restore');
+        $this->makeQueue($redis)->migrateDue('emails');
+    }
+
+    public function testUncertainReadyPushDoesNotRequeueTheMessage(): void
+    {
+        $redis = $this->createPartialMock(FakeRedisClient::class, ['lPush']);
+        $redis->expects($this->once())->method('lPush')->willThrowException(new RuntimeException('Disconnected'));
+        $redis->zAdd('queue:test:delayed:emails', 1, '{"message_id":"one"}');
+        $queue = $this->makeQueue($redis);
+
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessage('Disconnected');
+        try {
+            $queue->migrateDue('emails');
+        } finally {
+            $this->assertSame(0, $queue->stats('emails')['delayed']);
+        }
     }
 
     public function testPullDoesNotMigrateDelayedMessages(): void
@@ -761,7 +879,7 @@ class FakeRedisClient implements ClientInterface
         return $this;
     }
 
-    public function lPush(string $key, string $value): int
+    public function lPush(string $key, string $value): int|false
     {
         $this->lists[$key] ??= [];
         array_unshift($this->lists[$key], $value);
@@ -802,7 +920,7 @@ class FakeRedisClient implements ClientInterface
         return false;
     }
 
-    public function zAdd(string $key, int $score, string $member): int
+    public function zAdd(string $key, int $score, string $member): int|false
     {
         $this->zsets[$key] ??= [];
         $this->zsets[$key][$member] = $score;
@@ -812,9 +930,9 @@ class FakeRedisClient implements ClientInterface
     /**
      * @param array<string, array{0: int, 1: int}> $options
      *
-     * @return list<string>
+     * @return list<string>|false
      */
-    public function zRangeByScore(string $key, int|string $min, int|string $max, array $options = []): array
+    public function zRangeByScore(string $key, int|string $min, int|string $max, array $options = []): array|false
     {
         $this->zRangeByScoreCalls++;
         $items = [];
@@ -835,7 +953,7 @@ class FakeRedisClient implements ClientInterface
         return array_values($members);
     }
 
-    public function zRem(string $key, string $member): int
+    public function zRem(string $key, string $member): int|false
     {
         if (($this->zRemConcurrentMissOnce[$key][$member] ?? false) === true) {
             unset($this->zRemConcurrentMissOnce[$key][$member], $this->zsets[$key][$member]);

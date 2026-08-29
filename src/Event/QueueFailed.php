@@ -12,7 +12,7 @@ use Switon\Queue\QueueEnvelope;
 use Throwable;
 
 /**
- * Event emitted when a dequeued message fails during consume.
+ * Reports an exception from invoke() or submit(). A later asynchronous failure occurs outside consume().
  *
  * Log category: `switon.queue.failed`
  *

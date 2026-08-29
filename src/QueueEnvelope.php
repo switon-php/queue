@@ -12,15 +12,15 @@ use function get_object_vars;
 /**
  * Queue message envelope.
  *
- * Guidance: `QueueEnvelope::of()` initializes body/headers; protocol/meta can be carried by properties or headers.
+ * The runner receives the entire envelope. Put business data in body and transport
+ * metadata in headers. Pushing fills the queue name, missing ID and timestamp.
  *
  * Road-signs:
- * - body for runner payload
- * - headers for transport metadata
- * - queue/message_id/timestamp set by Queue::push()
+ * - publishing and pulling messages: QueueInterface
+ * - background job declaration: Queued
  *
  * @see \Switon\Queue\QueueInterface
- * @see \Switon\Queue\Queue
+ * @see \Switon\Queue\Attribute\Queued
  */
 class QueueEnvelope implements JsonSerializable
 {
@@ -31,6 +31,7 @@ class QueueEnvelope implements JsonSerializable
     public ?string $type = null;
     public ?string $correlation_id = null;
     public ?string $reply_to = null;
+    /** Optional protocol metadata. The Redis transport does not enforce message expiry. */
     public ?string $expiration = null;
 
     /** @var array<string, mixed> */
@@ -42,7 +43,7 @@ class QueueEnvelope implements JsonSerializable
     public int $timestamp = 0;
 
     /**
-     * Creates an envelope with initialized body and headers arrays.
+     * Create a fresh envelope per logical message. Reusing it preserves an assigned ID and timestamp.
      *
      * @param array<string, mixed> $body
      * @param array<string, mixed> $headers

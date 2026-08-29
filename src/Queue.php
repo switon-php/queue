@@ -62,14 +62,19 @@ class Queue implements QueueInterface
             $envelope->timestamp = $this->clock->time();
         }
 
-        $this->bumpStat($queue, 'pushed');
-
         $payload = Json::stringify($envelope);
+        $result = $delay > 0
+            ? $this->redisQueue->zAdd($this->key('delayed', $queue), $this->clock->time() + $delay, $payload)
+            : $this->redisQueue->lPush($this->key('ready', $queue), $payload);
+
+        // ZADD returns zero when it updates an existing member.
+        if ($result === false) {
+            Exception::raise('Failed to enqueue message on "{queue}".', ['queue' => $queue]);
+        }
+
+        $this->bumpStat($queue, 'pushed');
         if ($delay > 0) {
-            $this->redisQueue->zAdd($this->key('delayed', $queue), $this->clock->time() + $delay, $payload);
             $this->bumpStat($queue, 'delayed');
-        } else {
-            $this->redisQueue->lPush($this->key('ready', $queue), $payload);
         }
         $this->eventDispatcher->dispatch(new QueuePushed($this, $queue, $envelope, $delay));
 
@@ -81,7 +86,7 @@ class Queue implements QueueInterface
         $ready = (int)$this->redisQueue->lLen($this->key('ready', $queue));
         $delayed = (int)$this->redisQueue->zCard($this->key('delayed', $queue));
         $failed = (int)$this->redisQueue->lLen($this->key('failed', $queue));
-        $counter = $queue[0] === '.' ? [] : (array)$this->redisQueue->hGetAll($this->key('stats', $queue));
+        $counter = str_starts_with($queue, '.') ? [] : (array)$this->redisQueue->hGetAll($this->key('stats', $queue));
 
         return [
             'queue' => $queue,
@@ -135,7 +140,7 @@ class Queue implements QueueInterface
 
         $moved = 0;
         foreach ($names as $queue) {
-            if (!is_string($queue) || $queue === '') {
+            if ($queue === '') {
                 continue;
             }
 
@@ -151,7 +156,7 @@ class Queue implements QueueInterface
         $definition = $this->jobDiscovery->all()[$queue] ?? null;
         $jobClass = $definition['class'] ?? null;
         $concurrency = $definition['concurrency'] ?? 1;
-        if ($jobClass === null || $jobClass === '') {
+        if ($jobClass === null) {
             Exception::raise(
                 'Queue "{queue}" is not mapped to a runner (#[Queued] scan or switon.jobs).',
                 ['queue' => $queue]
@@ -183,7 +188,7 @@ class Queue implements QueueInterface
      * Flow:
      * - Called by `migrateDue` from delay migrator loop.
      * - Throttled per queue by `$dueEvery`; if interval not reached, return immediately.
-     * - Once triggered, drain currently due delayed messages in batches (100 each) until empty.
+     * - Once triggered, drain currently due delayed messages in batches of up to <code>$limit</code> until empty.
      */
     protected function maybeMigrateDue(string $queue, int $limit = 100): int
     {
@@ -197,15 +202,20 @@ class Queue implements QueueInterface
         }
 
         $this->dueAt[$queue] = $now;
+        $delayedKey = $this->key('delayed', $queue);
+        $readyKey = $this->key('ready', $queue);
         $moved = 0;
         while (true) {
             $delayed = $this->redisQueue->zRangeByScore(
-                $this->key('delayed', $queue),
+                $delayedKey,
                 "0",
                 (string)$now,
                 ['limit' => [0, $limit]]
             );
-            if (!is_array($delayed) || $delayed === []) {
+            if ($delayed === false) {
+                Exception::raise('Failed to read delayed messages on "{queue}".', ['queue' => $queue]);
+            }
+            if ($delayed === []) {
                 return $moved;
             }
 
@@ -214,10 +224,20 @@ class Queue implements QueueInterface
                     continue;
                 }
 
-                if ($this->redisQueue->zRem($this->key('delayed', $queue), $payload) <= 0) {
+                $removed = $this->redisQueue->zRem($delayedKey, $payload);
+                if ($removed === false) {
+                    Exception::raise('Failed to remove delayed message on "{queue}".', ['queue' => $queue]);
+                }
+                if ($removed === 0) {
                     continue;
                 }
-                $this->redisQueue->lPush($this->key('ready', $queue), $payload);
+                // A thrown push can have an unknown outcome. Restore only an explicit rejection.
+                if ($this->redisQueue->lPush($readyKey, $payload) === false) {
+                    if ($this->redisQueue->zAdd($delayedKey, $now, $payload) === false) {
+                        Exception::raise('Failed to promote or restore delayed message on "{queue}".', ['queue' => $queue]);
+                    }
+                    Exception::raise('Ready push failed on "{queue}". Message restored for the next pass.', ['queue' => $queue]);
+                }
                 $moved++;
             }
         }

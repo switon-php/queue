@@ -10,7 +10,7 @@ use Switon\Eventing\Severity;
 use Switon\Queue\QueueEnvelope;
 
 /**
- * Event emitted when a dequeued message finishes successfully.
+ * Reports synchronous completion only. A coroutine handoff does not emit this event.
  *
  * Log category: `switon.queue.consumed`
  *
